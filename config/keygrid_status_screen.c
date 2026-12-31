@@ -60,7 +60,7 @@
 #define WPM_GRAPH_X 42
 #define WPM_GRAPH_Y 57
 #define WPM_GRAPH_H 9
-#define WPM_GRAPH_W (DISP_W - WPM_GRAPH_X - 2)
+#define WPM_GRAPH_W (DISP_W - GRID_X - WPM_GRAPH_X) /* match keyboard right margin */
 #define WPM_LABEL_X 2
 #define WPM_LABEL_Y 56
 #define WPM_LABEL_SCALE 1
@@ -441,6 +441,9 @@ static void keygrid_update_work_cb(struct k_work *work) {
     lv_obj_invalidate(keygrid_canvas);
     drawn_cells = now;
 }
+
+/* Forward declaration: the work item is defined below with K_WORK_DELAYABLE_DEFINE. */
+extern struct k_work_delayable keygrid_refresh_work;
 
 static void keygrid_refresh_work_cb(struct k_work *work) {
     ARG_UNUSED(work);
