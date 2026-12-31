@@ -241,7 +241,14 @@ static void draw_profile(void) {
     const int glyph_w = 5 * glyph_scale;
     const int glyph_h = 7 * glyph_scale;
     const int glyph_x = center_x - glyph_w / 2;
-    const int glyph_y = well_y + (well_bottom - well_y + 1 - glyph_h - 5) / 2;
+    const int well_h = well_bottom - well_y + 1;
+    const int underline_h = 2;
+    const int underline_gap = 3;
+    /* With no underline, center the numeral in the complete 2x3 well.
+     * When connected, center it in the space above the underline. */
+    const int glyph_y = connected
+                            ? well_y + (well_h - underline_gap - underline_h - glyph_h) / 2
+                            : well_y + (well_h - glyph_h) / 2;
     const unsigned int digit = profile % 10U;
 
     for (int y = 0; y < 7; y++) {
@@ -258,8 +265,9 @@ static void draw_profile(void) {
     }
 
     if (connected) {
-        const int line_y = glyph_y + glyph_h + 3;
-        for (int y = 0; y < 2; y++) {
+        /* Bottom-align the underline with the bottom of the third key row. */
+        const int line_y = well_bottom - underline_h + 1;
+        for (int y = 0; y < underline_h; y++) {
             for (int x = center_x - 8; x <= center_x + 7; x++) {
                 put_px(x, line_y + y, true);
             }
