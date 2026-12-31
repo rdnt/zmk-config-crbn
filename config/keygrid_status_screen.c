@@ -53,10 +53,15 @@
 /* Central profile well: two key pitches wide, between the two 6-key halves. */
 #define KEYGRID_CENTER_GAP (2 * KEYGRID_KEY_SIZE + KEYGRID_KEY_GAP)
 
-/* The bottom-row 2u spacebars replace the inner two keycaps on each half.
- * Their state is the OR of the two underlying physical positions. */
-#define KEYGRID_LEFT_SPACEBAR_COL 4
+/* Bottom row, from left to right:
+ *   K K K K L [2u spacebar] [2u spacebar] L K K K K
+ * The layer keys remain independent physical keys (columns 4 and 7).
+ * Each spacebar has exactly one physical position (columns 5 and 6) and
+ * extends inward across the central well. */
+#define KEYGRID_LEFT_SPACEBAR_COL 5
 #define KEYGRID_RIGHT_SPACEBAR_COL 6
+#define KEYGRID_LEFT_LAYER_COL 4
+#define KEYGRID_RIGHT_LAYER_COL 7
 
 /* ------------------------------------------------------------------------ */
 /* Geometry                                                                  */
@@ -87,8 +92,8 @@ BUILD_ASSERT(KEYGRID_CELLS <= 64, "pressed state is kept in a 64-bit mask");
  * Index = ZMK key position (the order of bindings in your keymap / matrix
  * transform). Value = grid cell (row * KEYGRID_COLS + col), or -1 to ignore.
  * Positions past the end of the table are ignored.
- * Default: row-major 4x12 physical position map. The two bottom-row
- * spacebars visually span two cells each.
+ * Default: row-major 4x12 physical position map. Bottom-row columns 4 and 7
+ * are independent layer keys; columns 5 and 6 are the two spacebar positions.
  */
 static const int8_t keygrid_position_map[] = {
     0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, /* row 0 */
@@ -179,12 +184,17 @@ static void draw_key_rect(int x0, int y0, int width, bool pressed) {
 
 static bool spacebar_pressed(uint64_t cells, int col) {
     const int cell = (KEYGRID_ROWS - 1) * KEYGRID_COLS + col;
-    return (cells & (BIT64(cell) | BIT64(cell + 1))) != 0;
+    return (cells & BIT64(cell)) != 0;
+}
+
+static int spacebar_x(int col) {
+    /* The left bar extends right; the right bar extends left into the well. */
+    return col == KEYGRID_RIGHT_SPACEBAR_COL ? key_x(col) - KEY_PITCH : key_x(col);
 }
 
 static void draw_spacebar(int col, bool pressed) {
     const int width = 2 * KEYGRID_KEY_SIZE + KEYGRID_KEY_GAP;
-    draw_key_rect(key_x(col), key_y(KEYGRID_ROWS - 1), width, pressed);
+    draw_key_rect(spacebar_x(col), key_y(KEYGRID_ROWS - 1), width, pressed);
 }
 
 /* Compact 5x7 bitmap numerals, drawn directly into the L8 canvas. */
@@ -254,9 +264,8 @@ static void draw_key(int cell, bool pressed) {
     const int col = cell % KEYGRID_COLS;
 
     if (row == KEYGRID_ROWS - 1 &&
-        (col == KEYGRID_LEFT_SPACEBAR_COL || col == KEYGRID_LEFT_SPACEBAR_COL + 1 ||
-         col == KEYGRID_RIGHT_SPACEBAR_COL || col == KEYGRID_RIGHT_SPACEBAR_COL + 1)) {
-        return; /* drawn as two 2u spacebars below */
+        (col == KEYGRID_LEFT_SPACEBAR_COL || col == KEYGRID_RIGHT_SPACEBAR_COL)) {
+        return; /* each spacebar is drawn separately across two visual units */
     }
 
     draw_key_rect(key_x(col), key_y(row), KEYGRID_KEY_SIZE, pressed);
@@ -328,12 +337,9 @@ static void keygrid_update_work_cb(struct k_work *work) {
         if (changed & BIT64(c)) {
             const int row = c / KEYGRID_COLS;
             const int col = c % KEYGRID_COLS;
-            if (row == KEYGRID_ROWS - 1 &&
-                (col == KEYGRID_LEFT_SPACEBAR_COL || col == KEYGRID_LEFT_SPACEBAR_COL + 1)) {
+            if (row == KEYGRID_ROWS - 1 && col == KEYGRID_LEFT_SPACEBAR_COL) {
                 redraw_left_spacebar = true;
-            } else if (row == KEYGRID_ROWS - 1 &&
-                       (col == KEYGRID_RIGHT_SPACEBAR_COL ||
-                        col == KEYGRID_RIGHT_SPACEBAR_COL + 1)) {
+            } else if (row == KEYGRID_ROWS - 1 && col == KEYGRID_RIGHT_SPACEBAR_COL) {
                 redraw_right_spacebar = true;
             } else {
                 draw_key(c, (now & BIT64(c)) != 0);
