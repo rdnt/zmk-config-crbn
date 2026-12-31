@@ -188,8 +188,13 @@ static bool spacebar_pressed(uint64_t cells, int col) {
 }
 
 static int spacebar_x(int col) {
-    /* The left bar extends right; the right bar extends left into the well. */
-    return col == KEYGRID_RIGHT_SPACEBAR_COL ? key_x(col) - KEY_PITCH : key_x(col);
+    /* Center the two 2u bars as a pair, leaving one normal key gap between them. */
+    const int bar_width = 2 * KEYGRID_KEY_SIZE + KEYGRID_KEY_GAP;
+    const int pair_width = 2 * bar_width + KEYGRID_KEY_GAP;
+    const int center_x = (key_x(KEYGRID_LEFT_SPACEBAR_COL) +
+                          key_x(KEYGRID_RIGHT_SPACEBAR_COL) + KEYGRID_KEY_SIZE) / 2;
+    const int pair_x = center_x - pair_width / 2;
+    return col == KEYGRID_RIGHT_SPACEBAR_COL ? pair_x + bar_width + KEYGRID_KEY_GAP : pair_x;
 }
 
 static void draw_spacebar(int col, bool pressed) {
@@ -231,11 +236,11 @@ static void draw_profile(void) {
     const bool connected = false;
 #endif
     const int center_x = GRID_X + (GRID_W / 2);
-    const int glyph_scale = 2;
+    const int glyph_scale = 3;
     const int glyph_w = 5 * glyph_scale;
     const int glyph_h = 7 * glyph_scale;
     const int glyph_x = center_x - glyph_w / 2;
-    const int glyph_y = well_y + (well_bottom - well_y + 1 - glyph_h - 4) / 2;
+    const int glyph_y = well_y + (well_bottom - well_y + 1 - glyph_h - 5) / 2;
     const unsigned int digit = profile % 10U;
 
     for (int y = 0; y < 7; y++) {
@@ -252,9 +257,11 @@ static void draw_profile(void) {
     }
 
     if (connected) {
-        const int line_y = glyph_y + glyph_h + 2;
-        for (int x = center_x - 5; x <= center_x + 4; x++) {
-            put_px(x, line_y, true);
+        const int line_y = glyph_y + glyph_h + 3;
+        for (int y = 0; y < 2; y++) {
+            for (int x = center_x - 8; x <= center_x + 7; x++) {
+                put_px(x, line_y + y, true);
+            }
         }
     }
 }
