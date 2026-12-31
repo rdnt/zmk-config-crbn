@@ -170,7 +170,6 @@ static uint8_t current_wpm;
 static int64_t last_wpm_sample;
 static int64_t released_at[KEYGRID_CELLS];
 static struct k_work_delayable keygrid_refresh_work;
-static struct k_work keygrid_update_work;
 static struct k_spinlock release_lock;
 
 /* Written from event context, read from display thread */
