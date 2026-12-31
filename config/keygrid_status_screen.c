@@ -27,6 +27,8 @@
 #include <zmk/display/status_screen.h>
 #include <zmk/event_manager.h>
 #include <zmk/events/position_state_changed.h>
+#include <zmk/events/wpm_state_changed.h>
+#include <zmk/wpm.h>
 
 #if IS_ENABLED(CONFIG_ZMK_BLE)
 #include <zmk/ble.h>
@@ -52,6 +54,16 @@
 #define KEYGRID_KEY_GAP 3   /* px between neighbouring keys (2 or 3)       */
 /* Central profile well: two key pitches wide, between the two 6-key halves. */
 #define KEYGRID_CENTER_GAP (2 * KEYGRID_KEY_SIZE + KEYGRID_KEY_GAP)
+#define KEYGRID_RELEASE_HOLD_MS 250
+#define WPM_HISTORY_LEN 40
+#define WPM_SAMPLE_MS 1000
+#define WPM_GRAPH_X 42
+#define WPM_GRAPH_Y 57
+#define WPM_GRAPH_H 9
+#define WPM_GRAPH_W (DISP_W - WPM_GRAPH_X - 2)
+#define WPM_LABEL_X 2
+#define WPM_LABEL_Y 56
+#define WPM_LABEL_SCALE 1
 
 /* Bottom row, from left to right:
  *   K K K K L [2u spacebar] [2u spacebar] L K K K K
@@ -79,7 +91,7 @@
 
 /* Centered on the panel */
 #define GRID_X ((DISP_W - GRID_W) / 2)
-#define GRID_Y ((DISP_H - GRID_H) / 2)
+#define GRID_Y 3 /* reserve the bottom 12 px for WPM */
 
 BUILD_ASSERT(GRID_W <= DISP_W && GRID_H <= DISP_H, "key grid does not fit on the nice!view");
 BUILD_ASSERT(KEYGRID_CELLS <= 64, "pressed state is kept in a 64-bit mask");
@@ -152,6 +164,14 @@ static lv_obj_t *keygrid_canvas;
 static uint8_t *px_data;
 static uint32_t px_stride;
 static uint64_t drawn_cells;
+static uint8_t wpm_history[WPM_HISTORY_LEN];
+static uint8_t wpm_history_head;
+static uint8_t current_wpm;
+static int64_t last_wpm_sample;
+static int64_t released_at[KEYGRID_CELLS];
+static struct k_work_delayable keygrid_refresh_work;
+static struct k_work keygrid_update_work;
+static struct k_spinlock release_lock;
 
 /* Written from event context, read from display thread */
 static ATOMIC_DEFINE(pressed_cells, KEYGRID_CELLS);
@@ -301,12 +321,58 @@ static void invalidate_key(int cell) {
 
 static uint64_t pressed_snapshot(void) {
     uint64_t mask = 0;
+    const int64_t now = k_uptime_get();
+    k_spinlock_key_t key = k_spin_lock(&release_lock);
     for (int c = 0; c < KEYGRID_CELLS; c++) {
-        if (atomic_test_bit(pressed_cells, c)) {
+        if (atomic_test_bit(pressed_cells, c) ||
+            (released_at[c] != 0 && now - released_at[c] < KEYGRID_RELEASE_HOLD_MS)) {
             mask |= BIT64(c);
         }
     }
+    k_spin_unlock(&release_lock, key);
     return mask;
+}
+
+/* Tiny 3x5 digits for the bottom-left live WPM readout. */
+static const uint8_t small_digits[10][5] = {
+    {7,5,5,5,7},{2,6,2,2,7},{7,1,7,4,7},{7,1,7,1,7},{5,5,7,1,1},
+    {7,4,7,1,7},{7,4,7,5,7},{7,1,1,1,1},{7,5,7,5,7},{7,5,7,1,7}
+};
+
+static void draw_wpm(void) {
+    /* Clear the complete footer so old bars/digits never remain behind. */
+    for (int y = 54; y < DISP_H; y++) {
+        for (int x = 0; x < DISP_W; x++) put_px(x, y, false);
+    }
+    unsigned int value = current_wpm;
+    if (value > 999U) value = 999U;
+    char digits[4];
+    int count = 0;
+    do { digits[count++] = (char)('0' + (value % 10U)); value /= 10U; } while (value && count < 3);
+    int x = WPM_LABEL_X;
+    for (int n = count - 1; n >= 0; n--) {
+        const uint8_t *glyph = small_digits[digits[n] - '0'];
+        for (int gy = 0; gy < 5; gy++) for (int gx = 0; gx < 3; gx++)
+            if (glyph[gy] & (1U << (2 - gx))) put_px(x + gx, WPM_LABEL_Y + gy, true);
+        x += 4;
+    }
+    /* Small WPM marker, separated from the numeric value. */
+    put_px(x + 1, WPM_LABEL_Y + 1, true);
+    put_px(x, WPM_LABEL_Y + 3, true); put_px(x + 1, WPM_LABEL_Y + 3, true);
+    put_px(x + 2, WPM_LABEL_Y + 3, true);
+
+    /* Full-width scrolling one-second history graph, from after the label to edge. */
+    const int base_y = WPM_GRAPH_Y + WPM_GRAPH_H - 1;
+    for (int i = 0; i < WPM_HISTORY_LEN; i++) {
+        int hx = WPM_GRAPH_X + (i * WPM_GRAPH_W) / WPM_HISTORY_LEN;
+        int next_x = WPM_GRAPH_X + ((i + 1) * WPM_GRAPH_W) / WPM_HISTORY_LEN;
+        int bar_w = MAX(1, next_x - hx - 1);
+        unsigned int sample = wpm_history[(wpm_history_head + i) % WPM_HISTORY_LEN];
+        int bar_h = (int)((sample > 80U ? 80U : sample) * WPM_GRAPH_H / 80U);
+        if (bar_h == 0 && sample > 0) bar_h = 1;
+        for (int bx = hx; bx < hx + bar_w && bx < DISP_W; bx++)
+            for (int by = 0; by < bar_h; by++) put_px(bx, base_y - by, true);
+    }
 }
 
 static void draw_all(uint64_t cells) {
@@ -321,6 +387,7 @@ static void draw_all(uint64_t cells) {
     draw_spacebar(KEYGRID_RIGHT_SPACEBAR_COL,
                   spacebar_pressed(cells, KEYGRID_RIGHT_SPACEBAR_COL));
     draw_profile();
+    draw_wpm();
     lv_obj_invalidate(keygrid_canvas);
 }
 
@@ -366,11 +433,28 @@ static void keygrid_update_work_cb(struct k_work *work) {
         lv_obj_invalidate(keygrid_canvas);
     }
     draw_profile();
+    const int64_t now_ms = k_uptime_get();
+    if (now_ms - last_wpm_sample >= WPM_SAMPLE_MS) {
+        wpm_history[wpm_history_head] = current_wpm;
+        wpm_history_head = (wpm_history_head + 1) % WPM_HISTORY_LEN;
+        last_wpm_sample = now_ms;
+    }
+    draw_wpm();
     lv_obj_invalidate(keygrid_canvas);
     drawn_cells = now;
 }
 
-static K_WORK_DEFINE(keygrid_update_work, keygrid_update_work_cb);
+static void keygrid_refresh_work_cb(struct k_work *work) {
+    ARG_UNUSED(work);
+    if (keygrid_canvas != NULL) {
+        keygrid_update_work_cb(NULL);
+        k_work_reschedule_for_queue(zmk_display_work_q(), &keygrid_refresh_work,
+                                    K_MSEC(50));
+    }
+}
+
+K_WORK_DEFINE(keygrid_update_work, keygrid_update_work_cb);
+K_WORK_DELAYABLE_DEFINE(keygrid_refresh_work, keygrid_refresh_work_cb);
 
 #if IS_ENABLED(CONFIG_ZMK_BLE)
 static int keygrid_ble_profile_listener(const zmk_event_t *eh) {
@@ -401,10 +485,15 @@ static int keygrid_position_listener(const zmk_event_t *eh) {
             atomic_set_bit(pressed_cells, cell);
         } else {
             atomic_clear_bit(pressed_cells, cell);
+            k_spinlock_key_t key = k_spin_lock(&release_lock);
+            released_at[cell] = k_uptime_get();
+            k_spin_unlock(&release_lock, key);
         }
 
         if (zmk_display_is_initialized()) {
             k_work_submit_to_queue(zmk_display_work_q(), &keygrid_update_work);
+            k_work_reschedule_for_queue(zmk_display_work_q(), &keygrid_refresh_work,
+                                        K_MSEC(50));
         }
     }
 
@@ -414,6 +503,18 @@ static int keygrid_position_listener(const zmk_event_t *eh) {
 
 ZMK_LISTENER(keygrid, keygrid_position_listener);
 ZMK_SUBSCRIPTION(keygrid, zmk_position_state_changed);
+
+static int keygrid_wpm_listener(const zmk_event_t *eh) {
+    ARG_UNUSED(eh);
+    current_wpm = zmk_wpm_get_state();
+    if (zmk_display_is_initialized()) {
+        k_work_submit_to_queue(zmk_display_work_q(), &keygrid_update_work);
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(keygrid_wpm, keygrid_wpm_listener);
+ZMK_SUBSCRIPTION(keygrid_wpm, zmk_wpm_state_changed);
 
 /* ------------------------------------------------------------------------ */
 /* Screen entry point (called by ZMK on the display work queue)              */
@@ -438,7 +539,11 @@ lv_obj_t *zmk_display_status_screen(void) {
     px_stride = db->header.stride;
 
     drawn_cells = pressed_snapshot();
+    current_wpm = zmk_wpm_get_state();
+    last_wpm_sample = k_uptime_get();
     draw_all(drawn_cells);
+    k_work_reschedule_for_queue(zmk_display_work_q(), &keygrid_refresh_work,
+                                K_MSEC(WPM_SAMPLE_MS));
 
     return screen;
 }
